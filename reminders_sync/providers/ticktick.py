@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import time
 import urllib.error
 import urllib.parse
@@ -23,13 +22,6 @@ class TickTickAuthError(Exception):
     """The token was refused or is missing: run `ticktick-login`."""
 
 
-def _write_private(path: str, data: dict) -> None:
-    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f)
-    os.replace(path + ".tmp", path)
-
-
 def authorize_url(client_id: str, state: str) -> str:
     return AUTHORIZE + "?" + urllib.parse.urlencode({
         "scope": SCOPE, "client_id": client_id, "state": state,
@@ -37,10 +29,9 @@ def authorize_url(client_id: str, state: str) -> str:
     })
 
 
-def exchange_code(client_file: str, token_file: str, code: str) -> dict:
-    with open(client_file, encoding="utf-8") as f:
-        client = json.load(f)
-    auth = base64.b64encode(f"{client['client_id']}:{client['client_secret']}".encode()).decode()
+def exchange_code(client_id: str, client_secret: str, code: str) -> dict:
+    """Trade an approval code for a token: {access_token, expires_in, ...}."""
+    auth = base64.b64encode(f"{client_id}:{client_secret}".encode()).decode()
     body = urllib.parse.urlencode({
         "code": code, "grant_type": "authorization_code", "scope": SCOPE, "redirect_uri": REDIRECT_URI,
     }).encode()
@@ -48,10 +39,7 @@ def exchange_code(client_file: str, token_file: str, code: str) -> dict:
         "Authorization": "Basic " + auth, "Content-Type": "application/x-www-form-urlencoded",
     })
     with urllib.request.urlopen(req, timeout=30) as resp:
-        token = json.load(resp)
-    token["obtained_at"] = int(time.time())
-    _write_private(token_file, token)
-    return token
+        return json.load(resp)
 
 
 class TickTick:
@@ -60,29 +48,22 @@ class TickTick:
 
     name = "ticktick"
 
-    def __init__(self, token_file: str, project_name: str):
-        self.token_file = token_file
+    def __init__(self, token: str, project_name: str, expires: int = 0):
+        self.token = token
+        self.expires = expires
         self.project_name = project_name
         self.project_id: str | None = None
         self._tasks: dict[str, dict] = {}  # open tasks from the last read
 
-    def _token(self) -> dict:
-        try:
-            with open(self.token_file, encoding="utf-8") as f:
-                return json.load(f)
-        except FileNotFoundError as e:
-            raise TickTickAuthError("no TickTick token yet") from e
-
     def days_left(self) -> float | None:
-        t = self._token()
-        if not t.get("expires_in"):
-            return None
-        return (t.get("obtained_at", 0) + t["expires_in"] - time.time()) / 86400
+        return (self.expires - time.time()) / 86400 if self.expires else None
 
     def _call(self, method: str, path: str, body: dict | None = None):
         data = json.dumps(body).encode() if body is not None else None
+        if not self.token:
+            raise TickTickAuthError("no TickTick token (TICKTICK_TOKEN)")
         req = urllib.request.Request(API + path, data=data, method=method, headers={
-            "Authorization": "Bearer " + self._token()["access_token"],
+            "Authorization": "Bearer " + self.token,
             **({"Content-Type": "application/json"} if data is not None else {}),
         })
         try:

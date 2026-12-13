@@ -20,6 +20,7 @@ import urllib.parse
 
 from .config import Config
 from .providers.icloud import NeedsLogin, Reminders
+from .providers.amazon import Amazon, AmazonAuthError
 from .providers.ticktick import TickTick, TickTickAuthError, authorize_url, exchange_code
 from .store import Store
 from .sync import reconcile
@@ -30,11 +31,13 @@ RETRY_SECONDS = 600
 
 
 def _parts(cfg: Config):
+    """The providers, in rename-priority order, and the store."""
     rem = Reminders(cfg.apple_id, cfg.apple_password, cfg.state_dir, cfg.reminders_list,
                     shared_session_dir=cfg.shared_session_dir,
                     shared_trust_token_file=cfg.shared_trust_token_file)
-    tt = TickTick(cfg.ticktick_token_file, cfg.ticktick_project)
-    return rem, tt, Store(os.path.join(cfg.state_dir, "sync.db"))
+    tt = TickTick(cfg.ticktick_token, cfg.ticktick_project, cfg.ticktick_token_expires)
+    others = [Amazon(cfg.amazon_cookies, cfg.amazon_list_id)] if cfg.amazon_cookies and cfg.amazon_list_id else []
+    return rem, tt, others, Store(os.path.join(cfg.state_dir, "sync.db"))
 
 
 def _beat(cfg: Config) -> None:
@@ -43,14 +46,15 @@ def _beat(cfg: Config) -> None:
 
 
 def run(cfg: Config, forever: bool = True) -> int:
-    rem, tt, store = _parts(cfg)
+    rem, tt, others, store = _parts(cfg)
+    log.info("syncing %s", ", ".join(p.name for p in [rem, tt, *others]))
     warned = 0.0
     while True:
         wait = cfg.poll_seconds
         try:
             if rem.api is None:
                 rem.connect()
-            res = reconcile([rem, tt], store)
+            res = reconcile([rem, tt, *others], store)
             store.put("last_pass", str(int(time.time())))
             if res.changed():
                 log.info("synced: %s", {k: v for k, v in vars(res).items() if v})
@@ -66,6 +70,9 @@ def run(cfg: Config, forever: bool = True) -> int:
         except TickTickAuthError as e:
             log.error("%s: run `ticktick-login`; retrying in %ds", e, RETRY_SECONDS)
             wait = RETRY_SECONDS
+        except AmazonAuthError as e:
+            log.error("%s: update AMAZON_COOKIES_B64; retrying in %ds", e, RETRY_SECONDS)
+            wait = RETRY_SECONDS
         except Exception as e:  # noqa: BLE001 - keep the loop alive, sign in again next pass
             log.warning("pass failed: %s", rem.redact(f"{type(e).__name__}: {e}")[:300])
             if any(s in str(e) for s in ("401", "421", "Authentication", "session")):
@@ -78,32 +85,29 @@ def run(cfg: Config, forever: bool = True) -> int:
 def status(cfg: Config) -> int:
     store = Store(os.path.join(cfg.state_dir, "sync.db"))
     last = store.get("last_pass")
-    tt = TickTick(cfg.ticktick_token_file, cfg.ticktick_project)
-    try:
-        days = tt.days_left()
-    except TickTickAuthError:
-        days = None
+    days = TickTick(cfg.ticktick_token, cfg.ticktick_project, cfg.ticktick_token_expires).days_left()
     print(json.dumps({
         "items": len(store.items()),
         "last_pass_seconds_ago": int(time.time()) - int(last) if last else None,
         "ticktick_token_days_left": round(days) if days is not None else None,
+        "alexa": bool(cfg.amazon_cookies and cfg.amazon_list_id),
     }))
     return 0
 
 
 def ticktick_login(cfg: Config) -> int:
-    with open(cfg.ticktick_client_file, encoding="utf-8") as f:
-        client_id = json.load(f)["client_id"]
     state = secrets.token_hex(8)
     print("Open this, approve, then paste the address the browser lands on (it won't load; that's fine):")
-    print(authorize_url(client_id, state))
+    print(authorize_url(cfg.ticktick_client_id, state))
     line = sys.stdin.readline().strip()
     q = urllib.parse.parse_qs(urllib.parse.urlparse(line).query) if "://" in line else {"code": [line], "state": [state]}
     if q.get("state", [""])[0] != state or not q.get("code"):
         print("That isn't the approval for this request.", file=sys.stderr)
         return 1
-    token = exchange_code(cfg.ticktick_client_file, cfg.ticktick_token_file, q["code"][0])
-    print(f"Saved. Good for {round(token.get('expires_in', 0) / 86400)} days.")
+    token = exchange_code(cfg.ticktick_client_id, cfg.ticktick_client_secret, q["code"][0])
+    print("Put these in .env, then recreate the container:")
+    print(f"TICKTICK_TOKEN={token['access_token']}")
+    print(f"TICKTICK_TOKEN_EXPIRES={int(time.time()) + int(token.get('expires_in', 0))}")
     return 0
 
 

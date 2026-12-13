@@ -1,14 +1,15 @@
 # reminders-sync
 
 Keeps one list in step across **Apple Reminders** (including a list shared
-with other people) and **TickTick**, built so more services (Alexa next) can
-join. Runs as a small container that checks every list once a minute.
+with other people), **TickTick** and **Alexa's shopping list**. Runs as a
+small container that checks every list once a minute. Every credential comes
+from the environment: no auth files.
 
 - Add, check off, delete or rename an item anywhere: the others follow.
 - Checked off anywhere means checked off everywhere. Deleted, or moved to
   another list, means deleted everywhere.
 - Nested items: Reminders sub-items are TickTick checklist items of the parent
-  task, and the other way round.
+  task, and `[Parent] Item` on Alexa (which has no nesting).
 - Two edits to the same item in one minute: the first service in the list
   (Reminders) wins.
 - A list that joins later is matched by name, so nothing is duplicated.
@@ -24,33 +25,46 @@ both. With no shared session it can also start from a trust token
 
 **TickTick** uses the [Open API](https://developer.ticktick.com):
 
-1. Register an app at developer.ticktick.com. Set the OAuth redirect URL to
-   `http://localhost:8765/callback`.
-2. Put its id and secret in `<state>/ticktick-client.json`:
-   `{"client_id": "...", "client_secret": "..."}` (mode 600).
-3. `docker compose run --rm reminders-sync ticktick-login`, open the link it
+1. Register an app at developer.ticktick.com with the OAuth redirect URL
+   `http://localhost:8765/callback`; set `TICKTICK_CLIENT_ID` and
+   `TICKTICK_CLIENT_SECRET`.
+2. `docker compose run --rm reminders-sync ticktick-login`, open the link it
    prints, approve, and paste back the address the browser lands on (the page
-   itself won't load).
+   itself won't load). Put the two lines it prints (`TICKTICK_TOKEN`,
+   `TICKTICK_TOKEN_EXPIRES`) in `.env`.
 
 TickTick's tokens last 180 days and can't be renewed: the log warns two
-weeks before, and `ticktick-login` again fixes it.
+weeks before.
+
+**Alexa** has no public list API since 2024; this uses the amazon.com list
+page's own requests, signed in with a browser's cookies. In a signed-in
+browser, open the list on amazon.com (Your Lists), copy any request's `Cookie`
+header from the developer tools, and set `AMAZON_COOKIES_B64` to it,
+base64-encoded (`base64 -w0`), and `AMAZON_LIST_ID` to the id in the list's
+URL (`/hz/wishlist/ls/<id>`). Unofficial: expect to refresh the cookies now
+and then (the log says so).
 
 ## Run
 
 ```yaml
 reminders-sync:
-  image: ghcr.io/azoff/reminders-sync:0.1.0
+  image: ghcr.io/azoff/reminders-sync:0.2.0
   restart: unless-stopped
   user: "1000:1000"
   environment:
-    - APPLE_ID_USER_FILE=/secrets/user
-    - APPLE_ID_PWD_FILE=/secrets/password
+    - APPLE_ID_USER=${APPLE_ID_USER:?}
+    - APPLE_ID_PWD=${APPLE_ID_PWD:?}
     - SHARED_SESSION_DIR=/shared-session
     - REMINDERS_LIST=Grocery List   # matched ignoring case, spaces and emoji
     - TICKTICK_PROJECT=Grocery List
+    - TICKTICK_CLIENT_ID=${TICKTICK_CLIENT_ID:?}
+    - TICKTICK_CLIENT_SECRET=${TICKTICK_CLIENT_SECRET:?}
+    - TICKTICK_TOKEN=${TICKTICK_TOKEN:?}
+    - TICKTICK_TOKEN_EXPIRES=${TICKTICK_TOKEN_EXPIRES:-}
+    - AMAZON_COOKIES_B64=${AMAZON_COOKIES_B64:-}   # unset: no Alexa
+    - AMAZON_LIST_ID=${AMAZON_LIST_ID:-}
   volumes:
     - ./state/reminders-sync:/state
-    - ./secrets/apple-id:/secrets:ro
     - ./state/icloud-uploader/session:/shared-session:ro
 ```
 
@@ -61,7 +75,10 @@ reminders-sync:
 | `POLL_SECONDS` | `60` | time between passes |
 | `SHARED_SESSION_DIR` | | another pyicloud service's session directory |
 | `SHARED_TRUST_TOKEN_FILE` | | a pyicloud session file or icloud-photos-sync trust token |
-| `STATE_DIR` | `/state` | sync database, own session, TickTick token |
+| `APPLE_ID_USER`, `APPLE_ID_PWD` | | the Apple ID (or `*_FILE` variants) |
+| `TICKTICK_CLIENT_ID`, `TICKTICK_CLIENT_SECRET`, `TICKTICK_TOKEN`, `TICKTICK_TOKEN_EXPIRES` | | TickTick app and token |
+| `AMAZON_COOKIES_B64`, `AMAZON_LIST_ID` | | Alexa's list; unset = no Alexa |
+| `STATE_DIR` | `/state` | sync database and the iCloud session |
 
 `docker compose exec reminders-sync python -m reminders_sync status` shows the
 item count, the last pass and the TickTick token's days left.
@@ -69,8 +86,8 @@ item count, the last pass and the TickTick token's days left.
 ## Why polling
 
 iCloud's web push service for CloudKit is gone (its host no longer resolves),
-and TickTick's Open API has no webhooks, so each pass reads both lists. A
-pass is one query per list.
+and neither TickTick's Open API nor amazon.com notifies anyone, so each pass
+reads every list: one request per list.
 
 [pyicloud]: https://github.com/timlaing/pyicloud
 [icloud-photos-bridge]: https://github.com/azoff/icloud-photos-bridge

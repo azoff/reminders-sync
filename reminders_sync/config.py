@@ -1,7 +1,8 @@
-"""Settings, all from the environment."""
+"""Settings, all from the environment (credentials included: no auth files)."""
 
 from __future__ import annotations
 
+import base64
 import os
 from dataclasses import dataclass
 
@@ -11,9 +12,20 @@ def _int(name: str, default: int) -> int:
     return int(value) if value else default
 
 
-def _read(path: str) -> str:
-    with open(path, encoding="utf-8") as f:
-        return f.read().strip()
+def _env_or_file(name: str) -> str:
+    """NAME, else the contents of NAME_FILE."""
+    if os.environ.get(name):
+        return os.environ[name].strip()
+    path = os.environ.get(name + "_FILE")
+    if path:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    return ""
+
+
+def _b64(name: str) -> str:
+    value = os.environ.get(name, "").strip()
+    return base64.b64decode(value).decode().strip() if value else ""
 
 
 @dataclass(frozen=True)
@@ -21,31 +33,35 @@ class Config:
     state_dir: str
     apple_id: str
     apple_password: str
-    # Another pyicloud session file (or icloud-photos-sync's .trust-token.json)
-    # whose trust token lets this service sign in without a 2FA code.
-    shared_trust_token_file: str | None
-    reminders_list: str
-    ticktick_project: str
-    ticktick_client_file: str
-    ticktick_token_file: str
-    poll_seconds: int
     # Another pyicloud service's session directory (read-only): copied in
     # whenever ours is missing or refused, so both share one sign-in.
     shared_session_dir: str | None
+    shared_trust_token_file: str | None
+    reminders_list: str
+    ticktick_project: str
+    ticktick_client_id: str
+    ticktick_client_secret: str
+    ticktick_token: str
+    ticktick_token_expires: int  # unix time, 0 = unknown
+    amazon_cookies: str  # the Cookie header of a signed-in amazon.com browser
+    amazon_list_id: str
+    poll_seconds: int
 
     @classmethod
     def from_env(cls) -> "Config":
-        state = os.environ.get("STATE_DIR", "/state")
         return cls(
-            state_dir=state,
-            apple_id=_read(os.environ["APPLE_ID_USER_FILE"]),
-            apple_password=_read(os.environ["APPLE_ID_PWD_FILE"]),
+            state_dir=os.environ.get("STATE_DIR", "/state"),
+            apple_id=_env_or_file("APPLE_ID_USER"),
+            apple_password=_env_or_file("APPLE_ID_PWD"),
+            shared_session_dir=os.environ.get("SHARED_SESSION_DIR") or None,
             shared_trust_token_file=os.environ.get("SHARED_TRUST_TOKEN_FILE") or None,
             reminders_list=os.environ.get("REMINDERS_LIST", "Grocery List"),
             ticktick_project=os.environ.get("TICKTICK_PROJECT", "Grocery List"),
-            ticktick_client_file=os.environ.get("TICKTICK_CLIENT_FILE", os.path.join(state, "ticktick-client.json")),
-            ticktick_token_file=os.environ.get("TICKTICK_TOKEN_FILE", os.path.join(state, "ticktick-token.json")),
+            ticktick_client_id=os.environ.get("TICKTICK_CLIENT_ID", ""),
+            ticktick_client_secret=os.environ.get("TICKTICK_CLIENT_SECRET", ""),
+            ticktick_token=os.environ.get("TICKTICK_TOKEN", ""),
+            ticktick_token_expires=_int("TICKTICK_TOKEN_EXPIRES", 0),
+            amazon_cookies=_b64("AMAZON_COOKIES_B64"),
+            amazon_list_id=os.environ.get("AMAZON_LIST_ID", ""),
             poll_seconds=_int("POLL_SECONDS", 60),
-            shared_session_dir=os.environ.get("SHARED_SESSION_DIR") or None,
         )
-
