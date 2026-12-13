@@ -1,0 +1,128 @@
+"""reminders-sync: keep one list in step across Apple Reminders and TickTick.
+
+Commands:
+  run             sync forever (the container's default)
+  once            one pass, then exit
+  status          item count, token lifetime, last pass
+  ticktick-login  print TickTick's approval link, then read the redirect URL
+                  (or just its code) from stdin and save the token
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import secrets
+import sys
+import time
+import urllib.parse
+
+from .config import Config
+from .providers.icloud import NeedsLogin, Reminders
+from .providers.ticktick import TickTick, TickTickAuthError, authorize_url, exchange_code
+from .store import Store
+from .sync import reconcile
+
+log = logging.getLogger("reminders-sync")
+WARN_DAYS = 14
+RETRY_SECONDS = 600
+
+
+def _parts(cfg: Config):
+    rem = Reminders(cfg.apple_id, cfg.apple_password, cfg.state_dir, cfg.reminders_list,
+                    shared_session_dir=cfg.shared_session_dir,
+                    shared_trust_token_file=cfg.shared_trust_token_file)
+    tt = TickTick(cfg.ticktick_token_file, cfg.ticktick_project)
+    return rem, tt, Store(os.path.join(cfg.state_dir, "sync.db"))
+
+
+def _beat(cfg: Config) -> None:
+    with open(os.path.join(cfg.state_dir, "heartbeat"), "w", encoding="utf-8") as f:
+        f.write(str(int(time.time())))
+
+
+def run(cfg: Config, forever: bool = True) -> int:
+    rem, tt, store = _parts(cfg)
+    warned = 0.0
+    while True:
+        wait = cfg.poll_seconds
+        try:
+            if rem.api is None:
+                rem.connect()
+            res = reconcile([rem, tt], store)
+            store.put("last_pass", str(int(time.time())))
+            if res.changed():
+                log.info("synced: %s", {k: v for k, v in vars(res).items() if v})
+            days = tt.days_left()
+            if days is not None and days < WARN_DAYS and time.time() - warned > 86400:
+                log.warning("TickTick token expires in %.0f days: run `ticktick-login`", days)
+                warned = time.time()
+            _beat(cfg)
+        except NeedsLogin as e:
+            log.error("%s; retrying in %ds", e, RETRY_SECONDS)
+            rem.api = None
+            wait = RETRY_SECONDS
+        except TickTickAuthError as e:
+            log.error("%s: run `ticktick-login`; retrying in %ds", e, RETRY_SECONDS)
+            wait = RETRY_SECONDS
+        except Exception as e:  # noqa: BLE001 - keep the loop alive, sign in again next pass
+            log.warning("pass failed: %s", rem.redact(f"{type(e).__name__}: {e}")[:300])
+            if any(s in str(e) for s in ("401", "421", "Authentication", "session")):
+                rem.api = None
+        if not forever:
+            return 0
+        time.sleep(wait)
+
+
+def status(cfg: Config) -> int:
+    store = Store(os.path.join(cfg.state_dir, "sync.db"))
+    last = store.get("last_pass")
+    tt = TickTick(cfg.ticktick_token_file, cfg.ticktick_project)
+    try:
+        days = tt.days_left()
+    except TickTickAuthError:
+        days = None
+    print(json.dumps({
+        "items": len(store.items()),
+        "last_pass_seconds_ago": int(time.time()) - int(last) if last else None,
+        "ticktick_token_days_left": round(days) if days is not None else None,
+    }))
+    return 0
+
+
+def ticktick_login(cfg: Config) -> int:
+    with open(cfg.ticktick_client_file, encoding="utf-8") as f:
+        client_id = json.load(f)["client_id"]
+    state = secrets.token_hex(8)
+    print("Open this, approve, then paste the address the browser lands on (it won't load; that's fine):")
+    print(authorize_url(client_id, state))
+    line = sys.stdin.readline().strip()
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(line).query) if "://" in line else {"code": [line], "state": [state]}
+    if q.get("state", [""])[0] != state or not q.get("code"):
+        print("That isn't the approval for this request.", file=sys.stderr)
+        return 1
+    token = exchange_code(cfg.ticktick_client_file, cfg.ticktick_token_file, q["code"][0])
+    print(f"Saved. Good for {round(token.get('expires_in', 0) / 86400)} days.")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("pyicloud").setLevel(logging.WARNING)
+    cmd = argv[1] if len(argv) > 1 else "run"
+    cfg = Config.from_env()
+    if cmd == "run":
+        return run(cfg)
+    if cmd == "once":
+        return run(cfg, forever=False)
+    if cmd == "status":
+        return status(cfg)
+    if cmd == "ticktick-login":
+        return ticktick_login(cfg)
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
