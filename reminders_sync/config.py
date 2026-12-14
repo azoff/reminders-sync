@@ -45,6 +45,9 @@ class Config:
     ticktick_token_expires: int  # unix time, 0 = unknown
     amazon_cookies: str  # the Cookie header of a signed-in amazon.com browser
     amazon_list_id: str
+    keep_email: str  # the Google account the Keep list is shared with
+    keep_master_token: str
+    keep_list: str
     poll_seconds: int
 
     @classmethod
@@ -63,5 +66,8 @@ class Config:
             ticktick_token_expires=_int("TICKTICK_TOKEN_EXPIRES", 0),
             amazon_cookies=_b64("AMAZON_COOKIES_B64"),
             amazon_list_id=os.environ.get("AMAZON_LIST_ID", ""),
+            keep_email=os.environ.get("KEEP_EMAIL", "").strip(),
+            keep_master_token=os.environ.get("KEEP_MASTER_TOKEN", "").strip(),
+            keep_list=os.environ.get("KEEP_LIST", "Grocery List"),
             poll_seconds=_int("POLL_SECONDS", 60),
         )

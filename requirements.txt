@@ -1,1 +1,3 @@
 pyicloud==2026.12.0
+gkeepapi==0.17.1
+gpsoauth==3.0.1

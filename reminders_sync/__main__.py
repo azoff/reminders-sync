@@ -1,4 +1,4 @@
-"""reminders-sync: keep one list in step across Apple Reminders and TickTick.
+"""reminders-sync: keep one list in step across Apple Reminders, TickTick, Alexa and Google Keep.
 
 Commands:
   run             sync forever (the container's default)
@@ -6,6 +6,8 @@ Commands:
   status          item count, token lifetime, last pass
   ticktick-login  print TickTick's approval link, then read the redirect URL
                   (or just its code) from stdin and save the token
+  keep-login      read the Google account and its oauth_token cookie from
+                  stdin; print KEEP_EMAIL and KEEP_MASTER_TOKEN lines for .env
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ import urllib.parse
 from .config import Config
 from .providers.icloud import NeedsLogin, Reminders
 from .providers.amazon import Amazon, AmazonAuthError
+from .providers.keep import Keep, KeepAuthError, exchange
 from .providers.ticktick import TickTick, TickTickAuthError, authorize_url, exchange_code
 from .store import Store
 from .sync import reconcile
@@ -37,6 +40,8 @@ def _parts(cfg: Config):
                     shared_trust_token_file=cfg.shared_trust_token_file)
     tt = TickTick(cfg.ticktick_token, cfg.ticktick_project, cfg.ticktick_token_expires)
     others = [Amazon(cfg.amazon_cookies, cfg.amazon_list_id)] if cfg.amazon_cookies and cfg.amazon_list_id else []
+    if cfg.keep_email and cfg.keep_master_token:
+        others.append(Keep(cfg.keep_email, cfg.keep_master_token, cfg.keep_list))
     return rem, tt, others, Store(os.path.join(cfg.state_dir, "sync.db"))
 
 
@@ -73,6 +78,9 @@ def run(cfg: Config, forever: bool = True) -> int:
         except AmazonAuthError as e:
             log.error("%s: update AMAZON_COOKIES_B64; retrying in %ds", e, RETRY_SECONDS)
             wait = RETRY_SECONDS
+        except KeepAuthError as e:
+            log.error("%s; retrying in %ds", e, RETRY_SECONDS)
+            wait = RETRY_SECONDS
         except Exception as e:  # noqa: BLE001 - keep the loop alive, sign in again next pass
             log.warning("pass failed: %s", rem.redact(f"{type(e).__name__}: {e}")[:300])
             if any(s in str(e) for s in ("401", "421", "Authentication", "session")):
@@ -91,6 +99,7 @@ def status(cfg: Config) -> int:
         "last_pass_seconds_ago": int(time.time()) - int(last) if last else None,
         "ticktick_token_days_left": round(days) if days is not None else None,
         "alexa": bool(cfg.amazon_cookies and cfg.amazon_list_id),
+        "keep": bool(cfg.keep_email and cfg.keep_master_token),
     }))
     return 0
 
@@ -111,6 +120,26 @@ def ticktick_login(cfg: Config) -> int:
     return 0
 
 
+def keep_login(cfg: Config) -> int:
+    """Prompts go to stderr and the .env lines to stdout, so `>> .env` keeps only the lines."""
+    print("Google account the Keep list is shared with:", file=sys.stderr)
+    email = sys.stdin.readline().strip()
+    print("oauth_token cookie from accounts.google.com/EmbeddedSetup:", file=sys.stderr)
+    token = sys.stdin.readline().strip()
+    if not email or not token.startswith("oauth2_4/"):
+        print("That isn't an account and an oauth2_4/ token.", file=sys.stderr)
+        return 1
+    try:
+        master = exchange(email, token)
+    except KeepAuthError as e:
+        print(f"{e}; the cookie lasts minutes, so get a fresh one and retry.", file=sys.stderr)
+        return 1
+    print(f"KEEP_EMAIL={email}")
+    print(f"KEEP_MASTER_TOKEN={master}")
+    print("Done: recreate the container to start syncing Keep.", file=sys.stderr)
+    return 0
+
+
 def main(argv: list[str]) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("pyicloud").setLevel(logging.WARNING)
@@ -124,6 +153,8 @@ def main(argv: list[str]) -> int:
         return status(cfg)
     if cmd == "ticktick-login":
         return ticktick_login(cfg)
+    if cmd == "keep-login":
+        return keep_login(cfg)
     print(__doc__, file=sys.stderr)
     return 2
 

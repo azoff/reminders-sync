@@ -1,7 +1,8 @@
 # reminders-sync
 
 Keeps one list in step across **Apple Reminders** (including a list shared
-with other people), **TickTick** and **Alexa's shopping list**. Runs as a
+with other people), **TickTick**, **Alexa's shopping list** and a **Google Keep**
+checklist. Runs as a
 small container that checks every list once a minute. Every credential comes
 from the environment: no auth files.
 
@@ -9,7 +10,8 @@ from the environment: no auth files.
 - Checked off anywhere means checked off everywhere. Deleted, or moved to
   another list, means deleted everywhere.
 - Nested items: Reminders sub-items are TickTick checklist items of the parent
-  task, and `[Parent] Item` on Alexa (which has no nesting).
+  task, indented items in Keep, and `[Parent] Item` on Alexa (which has no
+  nesting).
 - Two edits to the same item in one minute: the first service in the list
   (Reminders) wins.
 - A list that joins later is matched by name, so nothing is duplicated.
@@ -44,11 +46,23 @@ base64-encoded (`base64 -w0`), and `AMAZON_LIST_ID` to the id in the list's
 URL (`/hz/wishlist/ls/<id>`). Unofficial: expect to refresh the cookies now
 and then (the log says so).
 
+**Google Keep** has no public API for personal accounts; this uses
+[gkeepapi], which speaks Keep's Android sync protocol with a Google master
+token. A master token opens the whole Google account, so give it to a Google
+account made for this and share the Keep list with that account:
+
+1. In a private window, sign in to that account at
+   `https://accounts.google.com/EmbeddedSetup` and accept. Copy the
+   `oauth_token` cookie (`oauth2_4/…`) from the developer tools.
+2. Within a few minutes, run
+   `docker compose run --rm -T reminders-sync keep-login >> .env` and type the
+   account, then the cookie. It appends `KEEP_EMAIL` and `KEEP_MASTER_TOKEN`.
+
 ## Run
 
 ```yaml
 reminders-sync:
-  image: ghcr.io/azoff/reminders-sync:0.2.0
+  image: ghcr.io/azoff/reminders-sync:0.3.0
   restart: unless-stopped
   user: "1000:1000"
   environment:
@@ -63,6 +77,9 @@ reminders-sync:
     - TICKTICK_TOKEN_EXPIRES=${TICKTICK_TOKEN_EXPIRES:-}
     - AMAZON_COOKIES_B64=${AMAZON_COOKIES_B64:-}   # unset: no Alexa
     - AMAZON_LIST_ID=${AMAZON_LIST_ID:-}
+    - KEEP_EMAIL=${KEEP_EMAIL:-}   # unset: no Keep
+    - KEEP_MASTER_TOKEN=${KEEP_MASTER_TOKEN:-}
+    - KEEP_LIST=Grocery List
   volumes:
     - ./state/reminders-sync:/state
     - ./state/icloud-uploader/session:/shared-session:ro
@@ -78,6 +95,8 @@ reminders-sync:
 | `APPLE_ID_USER`, `APPLE_ID_PWD` | | the Apple ID (or `*_FILE` variants) |
 | `TICKTICK_CLIENT_ID`, `TICKTICK_CLIENT_SECRET`, `TICKTICK_TOKEN`, `TICKTICK_TOKEN_EXPIRES` | | TickTick app and token |
 | `AMAZON_COOKIES_B64`, `AMAZON_LIST_ID` | | Alexa's list; unset = no Alexa |
+| `KEEP_EMAIL`, `KEEP_MASTER_TOKEN` | | the Keep account and its token; unset = no Keep |
+| `KEEP_LIST` | `Grocery List` | Keep list title |
 | `STATE_DIR` | `/state` | sync database and the iCloud session |
 
 `docker compose exec reminders-sync python -m reminders_sync status` shows the
@@ -86,8 +105,9 @@ item count, the last pass and the TickTick token's days left.
 ## Why polling
 
 iCloud's web push service for CloudKit is gone (its host no longer resolves),
-and neither TickTick's Open API nor amazon.com notifies anyone, so each pass
+and neither TickTick's Open API, amazon.com nor Keep notifies anyone, so each pass
 reads every list: one request per list.
 
 [pyicloud]: https://github.com/timlaing/pyicloud
+[gkeepapi]: https://github.com/kiwiz/gkeepapi
 [icloud-photos-bridge]: https://github.com/azoff/icloud-photos-bridge
