@@ -58,11 +58,16 @@ account made for this and share the Keep list with that account:
    `docker compose run --rm -T reminders-sync keep-login >> .env` and type the
    account, then the cookie. It appends `KEEP_EMAIL` and `KEEP_MASTER_TOKEN`.
 
+With Keep on, the process refuses to send Google anything but Keep's sync and
+the token request for Keep's scopes, and counts every Google request it sees
+(`status` shows them under `keep_google_requests`). That guards this code,
+not the token: keep `.env` readable only by you.
+
 ## Run
 
 ```yaml
 reminders-sync:
-  image: ghcr.io/azoff/reminders-sync:0.3.0
+  image: ghcr.io/azoff/reminders-sync:0.3.1
   restart: unless-stopped
   user: "1000:1000"
   environment:
@@ -100,7 +105,8 @@ reminders-sync:
 | `STATE_DIR` | `/state` | sync database and the iCloud session |
 
 `docker compose exec reminders-sync python -m reminders_sync status` shows the
-item count, the last pass and the TickTick token's days left.
+item count, the last pass, the TickTick token's days left and Keep's Google
+requests.
 
 ## Why polling
 

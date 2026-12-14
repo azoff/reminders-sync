@@ -1,9 +1,14 @@
+import os
+import tempfile
 import unittest
+import urllib.parse
 
+import gkeepapi
+import requests
 from gkeepapi.node import List
 
 from reminders_sync.model import COMPLETED, DELETED, Item
-from reminders_sync.providers.keep import Keep
+from reminders_sync.providers.keep import Audit, Keep, KeepGuardError, allowed, guard
 
 
 class FakeKeep:
@@ -56,6 +61,30 @@ class KeepTest(unittest.TestCase):
         k = Keep("a", "t", "Grocery List", keep=FakeKeep(grocery("Other")))
         with self.assertRaises(RuntimeError):
             k.open_items()
+
+
+def auth_form(service, app="com.google.android.keep"):
+    return urllib.parse.urlencode({"EncryptedPasswd": "secret", "service": service, "app": app})
+
+
+class GuardTest(unittest.TestCase):
+    def test_only_keeps_requests_pass(self):
+        auth, sync = "https://android.clients.google.com/auth", "https://www.googleapis.com/notes/v1/changes"
+        keep_scopes = gkeepapi.Keep.OAUTH_SCOPES
+        self.assertTrue(allowed("POST", sync, b"{}")[0])
+        self.assertTrue(allowed("POST", auth, auth_form(keep_scopes))[0])
+        self.assertFalse(allowed("POST", auth, auth_form("oauth2:https://mail.google.com/"))[0])
+        self.assertFalse(allowed("POST", auth, auth_form(keep_scopes, app="com.google.android.gm"))[0])
+        self.assertFalse(allowed("GET", "https://www.googleapis.com/drive/v3/files", None)[0])
+        self.assertNotIn("secret", allowed("POST", auth, auth_form(keep_scopes))[1])
+
+    def test_guard_blocks_and_counts(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "audit.json")
+            guard(Audit(path))
+            with self.assertRaises(KeepGuardError):
+                requests.get("https://gmail.googleapis.com/gmail/v1/users/me/messages")
+            self.assertEqual(Audit(path).data["blocked"], {"GET gmail.googleapis.com/gmail/v1/users/me/messages": 1})
 
 
 if __name__ == "__main__":

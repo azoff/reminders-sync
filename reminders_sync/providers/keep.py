@@ -3,14 +3,22 @@
 Signed in with a Google master token (KEEP_MASTER_TOKEN, from `keep-login`).
 Indented Keep items are sub-items. Every change is sent right away, so a
 stored link never points at an item Google hasn't seen.
+
+A master token opens the whole Google account, so guard() lets this process
+send Google only Keep's two requests and counts every one it sees.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
+import os
+import time
+import urllib.parse
 
 import gkeepapi
+import requests
 from gkeepapi import exception as kx
 from gkeepapi.node import List, ListItem, NewListItemPlacementValue
 
@@ -21,6 +29,74 @@ log = logging.getLogger(__name__)
 
 class KeepAuthError(Exception):
     """Google refused the master token: run `keep-login` again."""
+
+
+class KeepGuardError(Exception):
+    """Something tried to send Google a request that isn't Keep's."""
+
+
+KEEP_APP = "com.google.android.keep"
+# Keep's sync, and the hourly token for Keep's scopes only (memento is Keep's API name).
+ALLOWED = {("android.clients.google.com", "/auth"), ("www.googleapis.com", "/notes/v1/changes")}
+
+
+def _google(host: str) -> bool:
+    return any(host == d or host.endswith("." + d) for d in ("google.com", "googleapis.com", "gstatic.com", "youtube.com"))
+
+
+def allowed(method: str, url: str, body) -> tuple[bool, str]:
+    """Whether a request may go out, and what to count it as."""
+    u = urllib.parse.urlsplit(url)
+    key = f"{method} {u.hostname}{u.path}"
+    if method != "POST" or (u.hostname, u.path) not in ALLOWED:
+        return False, key
+    if u.path == "/auth":
+        text = body.decode() if isinstance(body, bytes) else (body or "")
+        form = urllib.parse.parse_qs(text)
+        scopes = form.get("service", ["?"])[0]
+        return scopes == gkeepapi.Keep.OAUTH_SCOPES and form.get("app") == [KEEP_APP], f"{key} {scopes}"
+    return True, key
+
+
+class Audit:
+    """Counts of Google requests, sent and blocked, kept in the state directory."""
+
+    def __init__(self, path: str):
+        self.path = path
+        try:
+            with open(path, encoding="utf-8") as f:
+                self.data = json.load(f)
+        except (OSError, ValueError):
+            self.data = {"since": int(time.time()), "sent": {}, "blocked": {}}
+
+    def note(self, key: str, ok: bool) -> None:
+        bucket = self.data["sent" if ok else "blocked"]
+        bucket[key] = bucket.get(key, 0) + 1
+        self.data["last"] = int(time.time())
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.data, f, indent=1, sort_keys=True)
+        os.replace(tmp, self.path)
+
+
+def guard(audit: Audit) -> None:
+    """Make every requests session in this process refuse Google requests that aren't Keep's."""
+    if getattr(requests.Session.send, "keep_guard", False):
+        return
+    send = requests.Session.send
+
+    def guarded(self, request, **kw):
+        host = urllib.parse.urlsplit(request.url).hostname or ""
+        if _google(host):
+            ok, key = allowed(request.method, request.url, request.body)
+            audit.note(key, ok)
+            if not ok:
+                log.error("blocked a Google request that isn't Keep's: %s", key)
+                raise KeepGuardError(key)
+        return send(self, request, **kw)
+
+    guarded.keep_guard = True
+    requests.Session.send = guarded
 
 
 def device_id(email: str) -> str:

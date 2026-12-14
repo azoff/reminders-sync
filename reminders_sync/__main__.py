@@ -23,7 +23,7 @@ import urllib.parse
 from .config import Config
 from .providers.icloud import NeedsLogin, Reminders
 from .providers.amazon import Amazon, AmazonAuthError
-from .providers.keep import Keep, KeepAuthError, exchange
+from .providers.keep import Audit, Keep, KeepAuthError, exchange, guard
 from .providers.ticktick import TickTick, TickTickAuthError, authorize_url, exchange_code
 from .store import Store
 from .sync import reconcile
@@ -41,6 +41,7 @@ def _parts(cfg: Config):
     tt = TickTick(cfg.ticktick_token, cfg.ticktick_project, cfg.ticktick_token_expires)
     others = [Amazon(cfg.amazon_cookies, cfg.amazon_list_id)] if cfg.amazon_cookies and cfg.amazon_list_id else []
     if cfg.keep_email and cfg.keep_master_token:
+        guard(Audit(os.path.join(cfg.state_dir, "keep-audit.json")))
         others.append(Keep(cfg.keep_email, cfg.keep_master_token, cfg.keep_list))
     return rem, tt, others, Store(os.path.join(cfg.state_dir, "sync.db"))
 
@@ -100,6 +101,7 @@ def status(cfg: Config) -> int:
         "ticktick_token_days_left": round(days) if days is not None else None,
         "alexa": bool(cfg.amazon_cookies and cfg.amazon_list_id),
         "keep": bool(cfg.keep_email and cfg.keep_master_token),
+        "keep_google_requests": Audit(os.path.join(cfg.state_dir, "keep-audit.json")).data,
     }))
     return 0
 
