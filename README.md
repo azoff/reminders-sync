@@ -17,6 +17,9 @@ from the environment: no auth files.
 - A list that joins later is matched by name, so nothing is duplicated.
 - If Alexa or Keep is down, the other lists keep syncing; whatever was
   checked off or deleted meanwhile is closed there once it's back.
+- When a list stops syncing, and again when it's back, it posts one message to
+  `NOTICE_URL` (with `NOTICE_TOKEN`). With [imessage-server]'s `/notice`, that
+  arrives as a text from "Server notices".
 
 ## How it signs in
 
@@ -73,7 +76,7 @@ not the token: keep `.env` readable only by you.
 
 ```yaml
 reminders-sync:
-  image: ghcr.io/azoff/reminders-sync:0.4.0
+  image: ghcr.io/azoff/reminders-sync:0.5.0
   restart: unless-stopped
   user: "1000:1000"
   environment:
@@ -91,6 +94,8 @@ reminders-sync:
     - KEEP_EMAIL=${KEEP_EMAIL:-}   # unset: no Keep
     - KEEP_MASTER_TOKEN=${KEEP_MASTER_TOKEN:-}
     - KEEP_LIST=Grocery List
+    - NOTICE_URL=http://imessage-server:1235/notice   # optional
+    - NOTICE_TOKEN=${NOTICE_TOKEN:-}
   volumes:
     - ./state/reminders-sync:/state
     - ./state/icloud-uploader/session:/shared-session:ro
@@ -109,6 +114,7 @@ reminders-sync:
 | `KEEP_EMAIL`, `KEEP_MASTER_TOKEN` | | the Keep account and its token; unset = no Keep |
 | `KEEP_LIST` | `Grocery List` | Keep list title |
 | `KEEP_POLL_SECONDS` | `3600` | time between Keep reads |
+| `NOTICE_URL`, `NOTICE_TOKEN` | | where to post "stopped syncing" / "syncing again"; unset = log only |
 | `STATE_DIR` | `/state` | sync database and the iCloud session |
 
 `docker compose exec reminders-sync python -m reminders_sync status` shows the
@@ -123,4 +129,5 @@ reads every list: one request per list.
 
 [pyicloud]: https://github.com/timlaing/pyicloud
 [gkeepapi]: https://github.com/kiwiz/gkeepapi
+[imessage-server]: https://github.com/azoff/imessage-server
 [icloud-photos-bridge]: https://github.com/azoff/icloud-photos-bridge

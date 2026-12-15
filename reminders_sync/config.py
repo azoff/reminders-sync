@@ -50,6 +50,8 @@ class Config:
     keep_list: str
     keep_poll_seconds: int
     poll_seconds: int
+    notice_url: str  # where to post "stopped syncing" / "syncing again" messages; empty = log only
+    notice_token: str
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -72,4 +74,6 @@ class Config:
             keep_list=os.environ.get("KEEP_LIST", "Grocery List"),
             keep_poll_seconds=_int("KEEP_POLL_SECONDS", 3600),
             poll_seconds=_int("POLL_SECONDS", 60),
+            notice_url=os.environ.get("NOTICE_URL", "").strip(),
+            notice_token=os.environ.get("NOTICE_TOKEN", "").strip(),
         )

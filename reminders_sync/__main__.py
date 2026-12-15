@@ -21,6 +21,7 @@ import sys
 import time
 import urllib.parse
 
+from .alerts import Alerts
 from .config import Config
 from .providers.icloud import NeedsLogin, Reminders
 from .providers.amazon import Amazon, AmazonAuthError
@@ -53,24 +54,36 @@ def _beat(cfg: Config) -> None:
         f.write(str(int(time.time())))
 
 
-def _away(name: str, e: Exception) -> float:
-    """How long an optional provider sits out after failing; the others keep syncing."""
+FAILS_BEFORE_ALERT = 3  # a blip isn't worth a text: alert after this many failures in a row
+
+
+def _why(name: str, e: Exception) -> tuple[float, str, bool]:
+    """How long an optional provider sits out after failing, what to tell you, and whether to tell you now."""
     if isinstance(e, KeepAuthError):
-        log.error("%s: Keep is off until `keep-login` and a restart (a refused token is never retried)", e)
-        return math.inf
+        return math.inf, "Google refused the Keep sign-in. Run `make keep-login` on the NUC.", True
     if isinstance(e, AmazonAuthError):
-        log.error("%s: update AMAZON_COOKIES_B64; Alexa sits out %ds", e, RETRY_SECONDS)
-        return RETRY_SECONDS
-    log.warning("%s sits out %ds: %s", name, KEEP_RETRY_SECONDS if name == "keep" else RETRY_SECONDS,
-                f"{type(e).__name__}: {e}"[:300])
-    return KEEP_RETRY_SECONDS if name == "keep" else RETRY_SECONDS
+        return RETRY_SECONDS, "amazon.com signed the session out. Update AMAZON_COOKIES_B64.", True
+    wait = KEEP_RETRY_SECONDS if name == "keep" else RETRY_SECONDS
+    return wait, f"{type(e).__name__}: {e}"[:200], False
 
 
 def run(cfg: Config, forever: bool = True) -> int:
     rem, tt, others, store = _parts(cfg)
+    alerts = Alerts(cfg.notice_url, cfg.notice_token, store)
     log.info("syncing %s", ", ".join(p.name for p in [rem, tt, *others]))
     warned = 0.0
     away_until: dict[str, float] = {}  # optional providers sitting out after a failure
+    fails: dict[str, int] = {}  # failures in a row, per provider ("pass" = the whole pass)
+
+    def failed(name: str, e: Exception) -> None:
+        wait, why, now = _why(name, e)
+        away_until[name] = time.time() + wait
+        fails[name] = fails.get(name, 0) + 1
+        log.warning("%s sits out %s: %s", name, "until restarted" if wait == math.inf else f"{wait:.0f}s",
+                    rem.redact(why))
+        if now or fails[name] >= FAILS_BEFORE_ALERT:
+            alerts.down(name, rem.redact(why))
+
     while True:
         wait = cfg.poll_seconds
         try:
@@ -79,27 +92,36 @@ def run(cfg: Config, forever: bool = True) -> int:
             here = [p for p in others if away_until.get(p.name, 0) <= time.time()]
             res = reconcile([rem, tt, *here], store, optional=frozenset(p.name for p in others))
             for name, e in res.failed.items():
-                away_until[name] = time.time() + _away(name, e)
+                failed(name, e)
+            for name in ["pass", rem.name, tt.name, *(p.name for p in here if p.name not in res.failed)]:
+                fails.pop(name, None)
+                alerts.up(name)
             store.put("last_pass", str(int(time.time())))
             if res.changed():
                 log.info("synced: %s", res.counts())
             days = tt.days_left()
             if days is not None and days < WARN_DAYS and time.time() - warned > 86400:
                 log.warning("TickTick token expires in %.0f days: run `ticktick-login`", days)
+                alerts.send(f"the TickTick token expires in {days:.0f} days. Run `ticktick-login`.")
                 warned = time.time()
             _beat(cfg)
         except NeedsLogin as e:
             log.error("%s; retrying in %ds", e, RETRY_SECONDS)
+            alerts.down(rem.name, f"{e}. Sign in again through the uploader's session.")
             rem.api = None
             wait = RETRY_SECONDS
         except TickTickAuthError as e:
             log.error("%s: run `ticktick-login`; retrying in %ds", e, RETRY_SECONDS)
+            alerts.down(tt.name, f"{e}. Run `ticktick-login`.")
             wait = RETRY_SECONDS
         except (AmazonAuthError, KeepAuthError) as e:  # a change sent mid-pass was refused
-            name = "keep" if isinstance(e, KeepAuthError) else "alexa"
-            away_until[name] = time.time() + _away(name, e)
+            failed("keep" if isinstance(e, KeepAuthError) else "alexa", e)
         except Exception as e:  # noqa: BLE001 - keep the loop alive, sign in again next pass
-            log.warning("pass failed: %s", rem.redact(f"{type(e).__name__}: {e}")[:300])
+            why = rem.redact(f"{type(e).__name__}: {e}")[:300]
+            log.warning("pass failed: %s", why)
+            fails["pass"] = fails.get("pass", 0) + 1
+            if fails["pass"] >= FAILS_BEFORE_ALERT:
+                alerts.down("pass", why[:200])
             if any(s in str(e) for s in ("401", "421", "Authentication", "session")):
                 rem.api = None
         if not forever:
