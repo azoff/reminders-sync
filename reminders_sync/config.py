@@ -49,6 +49,10 @@ class Config:
     keep_master_token: str
     keep_list: str
     keep_poll_seconds: int
+    tasks_client_id: str  # Google Tasks: an OAuth desktop client of your own project
+    tasks_client_secret: str
+    tasks_refresh_token: str
+    tasks_list: str
     poll_seconds: int
     notice_url: str  # where to post "stopped syncing" / "syncing again" messages; empty = log only
     notice_token: str
@@ -73,6 +77,10 @@ class Config:
             keep_master_token=os.environ.get("KEEP_MASTER_TOKEN", "").strip(),
             keep_list=os.environ.get("KEEP_LIST", "Grocery List"),
             keep_poll_seconds=_int("KEEP_POLL_SECONDS", 3600),
+            tasks_client_id=os.environ.get("GOOGLE_TASKS_CLIENT_ID", "").strip(),
+            tasks_client_secret=os.environ.get("GOOGLE_TASKS_CLIENT_SECRET", "").strip(),
+            tasks_refresh_token=os.environ.get("GOOGLE_TASKS_REFRESH_TOKEN", "").strip(),
+            tasks_list=os.environ.get("TASKS_LIST", "Grocery List"),
             poll_seconds=_int("POLL_SECONDS", 60),
             notice_url=os.environ.get("NOTICE_URL", "").strip(),
             notice_token=os.environ.get("NOTICE_TOKEN", "").strip(),

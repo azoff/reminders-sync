@@ -1,8 +1,8 @@
 # reminders-sync
 
 Keeps one list in step across **Apple Reminders** (including a list shared
-with other people), **TickTick**, **Alexa's shopping list** and a **Google Keep**
-checklist. Runs as a
+with other people), **TickTick**, **Alexa's shopping list**, **Google Tasks**
+and a **Google Keep** checklist. Runs as a
 small container that checks every list once a minute. Every credential comes
 from the environment: no auth files.
 
@@ -10,12 +10,12 @@ from the environment: no auth files.
 - Checked off anywhere means checked off everywhere. Deleted, or moved to
   another list, means deleted everywhere.
 - Nested items: Reminders sub-items are TickTick checklist items of the parent
-  task, indented items in Keep, and `[Parent] Item` on Alexa (which has no
+  task, subtasks in Google Tasks, indented items in Keep, and `[Parent] Item` on Alexa (which has no
   nesting).
 - Two edits to the same item in one minute: the first service in the list
   (Reminders) wins.
 - A list that joins later is matched by name, so nothing is duplicated.
-- If Alexa or Keep is down, the other lists keep syncing; whatever was
+- If Alexa, Google Tasks or Keep is down, the other lists keep syncing; whatever was
   checked off or deleted meanwhile is closed there once it's back.
 - When a list stops syncing, and again when it's back, it posts one message to
   `NOTICE_URL` (with `NOTICE_TOKEN`). With [imessage-server]'s `/notice`, that
@@ -51,6 +51,18 @@ base64-encoded (`base64 -w0`), and `AMAZON_LIST_ID` to the id in the list's
 URL (`/hz/wishlist/ls/<id>`). Unofficial: expect to refresh the cookies now
 and then (the log says so).
 
+**Google Tasks** uses the official Tasks API, with access to tasks only. Gemini
+on Android adds to the default task list and can't pick another, so rename the
+default list to the grocery list's name (`TASKS_LIST`). Subtasks are sub-items.
+
+1. In Google Cloud Console, in a project of your own: enable the Google Tasks
+   API; set up the OAuth consent screen (External) and publish it, or the
+   sign-in lapses after 7 days; create an OAuth client of type *Desktop app*.
+2. `docker compose run --rm -T reminders-sync tasks-login > tasks.env`, then
+   type the client ID, the secret, and, after approving in the browser, the
+   address it fails to load (`http://localhost:8765/callback?...`). Move the
+   three lines into `.env`.
+
 **Google Keep** has no public API for personal accounts; this uses
 [gkeepapi], which speaks Keep's Android sync protocol with a Google master
 token. A master token opens the whole Google account, so give it to a Google
@@ -76,7 +88,7 @@ not the token: keep `.env` readable only by you.
 
 ```yaml
 reminders-sync:
-  image: ghcr.io/azoff/reminders-sync:0.5.0
+  image: ghcr.io/azoff/reminders-sync:0.6.0
   restart: unless-stopped
   user: "1000:1000"
   environment:
@@ -94,6 +106,10 @@ reminders-sync:
     - KEEP_EMAIL=${KEEP_EMAIL:-}   # unset: no Keep
     - KEEP_MASTER_TOKEN=${KEEP_MASTER_TOKEN:-}
     - KEEP_LIST=Grocery List
+    - GOOGLE_TASKS_CLIENT_ID=${GOOGLE_TASKS_CLIENT_ID:-}   # unset: no Google Tasks
+    - GOOGLE_TASKS_CLIENT_SECRET=${GOOGLE_TASKS_CLIENT_SECRET:-}
+    - GOOGLE_TASKS_REFRESH_TOKEN=${GOOGLE_TASKS_REFRESH_TOKEN:-}
+    - TASKS_LIST=Grocery List
     - NOTICE_URL=http://imessage-server:1235/notice   # optional
     - NOTICE_TOKEN=${NOTICE_TOKEN:-}
   volumes:
@@ -111,6 +127,8 @@ reminders-sync:
 | `APPLE_ID_USER`, `APPLE_ID_PWD` | | the Apple ID (or `*_FILE` variants) |
 | `TICKTICK_CLIENT_ID`, `TICKTICK_CLIENT_SECRET`, `TICKTICK_TOKEN`, `TICKTICK_TOKEN_EXPIRES` | | TickTick app and token |
 | `AMAZON_COOKIES_B64`, `AMAZON_LIST_ID` | | Alexa's list; unset = no Alexa |
+| `GOOGLE_TASKS_CLIENT_ID`, `GOOGLE_TASKS_CLIENT_SECRET`, `GOOGLE_TASKS_REFRESH_TOKEN` | | Google Tasks sign-in; unset = no Tasks |
+| `TASKS_LIST` | `Grocery List` | Google Tasks list title |
 | `KEEP_EMAIL`, `KEEP_MASTER_TOKEN` | | the Keep account and its token; unset = no Keep |
 | `KEEP_LIST` | `Grocery List` | Keep list title |
 | `KEEP_POLL_SECONDS` | `3600` | time between Keep reads |

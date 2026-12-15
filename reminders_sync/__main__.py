@@ -1,4 +1,4 @@
-"""reminders-sync: keep one list in step across Apple Reminders, TickTick, Alexa and Google Keep.
+"""reminders-sync: keep one list in step across Apple Reminders, TickTick, Alexa, Google Tasks and Google Keep.
 
 Commands:
   run             sync forever (the container's default)
@@ -6,6 +6,8 @@ Commands:
   status          item count, token lifetime, last pass
   ticktick-login  print TickTick's approval link, then read the redirect URL
                   (or just its code) from stdin and save the token
+  tasks-login     sign in to Google Tasks: reads the OAuth client and then the
+                  approval's redirect URL from stdin; prints the .env lines
   keep-login      read the Google account and its oauth_token cookie from
                   stdin; print KEEP_EMAIL and KEEP_MASTER_TOKEN lines for .env
 """
@@ -25,6 +27,8 @@ from .alerts import Alerts
 from .config import Config
 from .providers.icloud import NeedsLogin, Reminders
 from .providers.amazon import Amazon, AmazonAuthError
+from .providers.gtasks import GoogleTasks, TasksAuthError, authorize_url as tasks_authorize_url
+from .providers.gtasks import exchange_code as tasks_exchange_code, new_verifier
 from .providers.keep import Audit, Keep, KeepAuthError, exchange, guard
 from .providers.ticktick import TickTick, TickTickAuthError, authorize_url, exchange_code
 from .store import Store
@@ -43,6 +47,9 @@ def _parts(cfg: Config):
                     shared_trust_token_file=cfg.shared_trust_token_file)
     tt = TickTick(cfg.ticktick_token, cfg.ticktick_project, cfg.ticktick_token_expires)
     others = [Amazon(cfg.amazon_cookies, cfg.amazon_list_id)] if cfg.amazon_cookies and cfg.amazon_list_id else []
+    if cfg.tasks_client_id and cfg.tasks_refresh_token:
+        others.append(GoogleTasks(cfg.tasks_client_id, cfg.tasks_client_secret, cfg.tasks_refresh_token,
+                                  cfg.tasks_list))
     if cfg.keep_email and cfg.keep_master_token:
         guard(Audit(os.path.join(cfg.state_dir, "keep-audit.json")))
         others.append(Keep(cfg.keep_email, cfg.keep_master_token, cfg.keep_list, poll_seconds=cfg.keep_poll_seconds))
@@ -63,6 +70,8 @@ def _why(name: str, e: Exception) -> tuple[float, str, bool]:
         return math.inf, "Google refused the Keep sign-in. Run `make keep-login` on the NUC.", True
     if isinstance(e, AmazonAuthError):
         return RETRY_SECONDS, "amazon.com signed the session out. Update AMAZON_COOKIES_B64.", True
+    if isinstance(e, TasksAuthError):
+        return KEEP_RETRY_SECONDS, f"{e}. Run `make tasks-login` on the NUC.", True
     wait = KEEP_RETRY_SECONDS if name == "keep" else RETRY_SECONDS
     return wait, f"{type(e).__name__}: {e}"[:200], False
 
@@ -114,8 +123,8 @@ def run(cfg: Config, forever: bool = True) -> int:
             log.error("%s: run `ticktick-login`; retrying in %ds", e, RETRY_SECONDS)
             alerts.down(tt.name, f"{e}. Run `ticktick-login`.")
             wait = RETRY_SECONDS
-        except (AmazonAuthError, KeepAuthError) as e:  # a change sent mid-pass was refused
-            failed("keep" if isinstance(e, KeepAuthError) else "alexa", e)
+        except (AmazonAuthError, KeepAuthError, TasksAuthError) as e:  # a change sent mid-pass was refused
+            failed({KeepAuthError: "keep", TasksAuthError: "tasks"}.get(type(e), "alexa"), e)
         except Exception as e:  # noqa: BLE001 - keep the loop alive, sign in again next pass
             why = rem.redact(f"{type(e).__name__}: {e}")[:300]
             log.warning("pass failed: %s", why)
@@ -139,6 +148,7 @@ def status(cfg: Config) -> int:
         "ticktick_token_days_left": round(days) if days is not None else None,
         "alexa": bool(cfg.amazon_cookies and cfg.amazon_list_id),
         "keep": bool(cfg.keep_email and cfg.keep_master_token),
+        "tasks": bool(cfg.tasks_client_id and cfg.tasks_refresh_token),
         "keep_google_requests": Audit(os.path.join(cfg.state_dir, "keep-audit.json")).data,
     }))
     return 0
@@ -157,6 +167,34 @@ def ticktick_login(cfg: Config) -> int:
     print("Put these in .env, then recreate the container:")
     print(f"TICKTICK_TOKEN={token['access_token']}")
     print(f"TICKTICK_TOKEN_EXPIRES={int(time.time()) + int(token.get('expires_in', 0))}")
+    return 0
+
+
+def tasks_login(cfg: Config) -> int:
+    """Prompts go to stderr and the .env lines to stdout, so `> file` keeps only the lines."""
+    def ask(prompt: str) -> str:
+        print(prompt, file=sys.stderr)
+        return sys.stdin.readline().strip()
+    client_id = cfg.tasks_client_id or ask("OAuth client ID:")
+    secret = cfg.tasks_client_secret or ask("OAuth client secret:")
+    state, verifier = secrets.token_hex(8), new_verifier()
+    print("Open this, sign in with the account Gemini uses and approve. The browser then fails to load a",
+          "localhost page; that's fine: paste its full address here.", file=sys.stderr)
+    print(tasks_authorize_url(client_id, state, verifier), file=sys.stderr)
+    line = sys.stdin.readline().strip()
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(line).query)
+    if q.get("state", [""])[0] != state or not q.get("code"):
+        print("That isn't the approval for this request.", file=sys.stderr)
+        return 1
+    try:
+        refresh = tasks_exchange_code(client_id, secret, q["code"][0], verifier)
+    except Exception as e:  # noqa: BLE001
+        print(f"Google didn't accept the approval: {e}", file=sys.stderr)
+        return 1
+    print(f"GOOGLE_TASKS_CLIENT_ID={client_id}")
+    print(f"GOOGLE_TASKS_CLIENT_SECRET={secret}")
+    print(f"GOOGLE_TASKS_REFRESH_TOKEN={refresh}")
+    print("Done: recreate the container to start syncing Google Tasks.", file=sys.stderr)
     return 0
 
 
@@ -193,6 +231,8 @@ def main(argv: list[str]) -> int:
         return status(cfg)
     if cmd == "ticktick-login":
         return ticktick_login(cfg)
+    if cmd == "tasks-login":
+        return tasks_login(cfg)
     if cmd == "keep-login":
         return keep_login(cfg)
     print(__doc__, file=sys.stderr)

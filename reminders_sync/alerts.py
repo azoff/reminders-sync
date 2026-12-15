@@ -12,7 +12,7 @@ import urllib.request
 
 log = logging.getLogger(__name__)
 
-NAMES = {"icloud": "Apple Reminders", "ticktick": "TickTick", "alexa": "Alexa", "keep": "Google Keep",
+NAMES = {"icloud": "Apple Reminders", "ticktick": "TickTick", "alexa": "Alexa", "keep": "Google Keep", "tasks": "Google Tasks",
          "pass": "The grocery sync"}
 
 
