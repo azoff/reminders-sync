@@ -13,6 +13,7 @@ Commands:
 from __future__ import annotations
 
 import json
+import math
 import logging
 import os
 import secrets
@@ -31,6 +32,7 @@ from .sync import reconcile
 log = logging.getLogger("reminders-sync")
 WARN_DAYS = 14
 RETRY_SECONDS = 600
+KEEP_RETRY_SECONDS = 3600  # Google is quick to disable accounts that look automated
 
 
 def _parts(cfg: Config):
@@ -42,7 +44,7 @@ def _parts(cfg: Config):
     others = [Amazon(cfg.amazon_cookies, cfg.amazon_list_id)] if cfg.amazon_cookies and cfg.amazon_list_id else []
     if cfg.keep_email and cfg.keep_master_token:
         guard(Audit(os.path.join(cfg.state_dir, "keep-audit.json")))
-        others.append(Keep(cfg.keep_email, cfg.keep_master_token, cfg.keep_list))
+        others.append(Keep(cfg.keep_email, cfg.keep_master_token, cfg.keep_list, poll_seconds=cfg.keep_poll_seconds))
     return rem, tt, others, Store(os.path.join(cfg.state_dir, "sync.db"))
 
 
@@ -51,19 +53,36 @@ def _beat(cfg: Config) -> None:
         f.write(str(int(time.time())))
 
 
+def _away(name: str, e: Exception) -> float:
+    """How long an optional provider sits out after failing; the others keep syncing."""
+    if isinstance(e, KeepAuthError):
+        log.error("%s: Keep is off until `keep-login` and a restart (a refused token is never retried)", e)
+        return math.inf
+    if isinstance(e, AmazonAuthError):
+        log.error("%s: update AMAZON_COOKIES_B64; Alexa sits out %ds", e, RETRY_SECONDS)
+        return RETRY_SECONDS
+    log.warning("%s sits out %ds: %s", name, KEEP_RETRY_SECONDS if name == "keep" else RETRY_SECONDS,
+                f"{type(e).__name__}: {e}"[:300])
+    return KEEP_RETRY_SECONDS if name == "keep" else RETRY_SECONDS
+
+
 def run(cfg: Config, forever: bool = True) -> int:
     rem, tt, others, store = _parts(cfg)
     log.info("syncing %s", ", ".join(p.name for p in [rem, tt, *others]))
     warned = 0.0
+    away_until: dict[str, float] = {}  # optional providers sitting out after a failure
     while True:
         wait = cfg.poll_seconds
         try:
             if rem.api is None:
                 rem.connect()
-            res = reconcile([rem, tt, *others], store)
+            here = [p for p in others if away_until.get(p.name, 0) <= time.time()]
+            res = reconcile([rem, tt, *here], store, optional=frozenset(p.name for p in others))
+            for name, e in res.failed.items():
+                away_until[name] = time.time() + _away(name, e)
             store.put("last_pass", str(int(time.time())))
             if res.changed():
-                log.info("synced: %s", {k: v for k, v in vars(res).items() if v})
+                log.info("synced: %s", res.counts())
             days = tt.days_left()
             if days is not None and days < WARN_DAYS and time.time() - warned > 86400:
                 log.warning("TickTick token expires in %.0f days: run `ticktick-login`", days)
@@ -76,12 +95,9 @@ def run(cfg: Config, forever: bool = True) -> int:
         except TickTickAuthError as e:
             log.error("%s: run `ticktick-login`; retrying in %ds", e, RETRY_SECONDS)
             wait = RETRY_SECONDS
-        except AmazonAuthError as e:
-            log.error("%s: update AMAZON_COOKIES_B64; retrying in %ds", e, RETRY_SECONDS)
-            wait = RETRY_SECONDS
-        except KeepAuthError as e:
-            log.error("%s; retrying in %ds", e, RETRY_SECONDS)
-            wait = RETRY_SECONDS
+        except (AmazonAuthError, KeepAuthError) as e:  # a change sent mid-pass was refused
+            name = "keep" if isinstance(e, KeepAuthError) else "alexa"
+            away_until[name] = time.time() + _away(name, e)
         except Exception as e:  # noqa: BLE001 - keep the loop alive, sign in again next pass
             log.warning("pass failed: %s", rem.redact(f"{type(e).__name__}: {e}")[:300])
             if any(s in str(e) for s in ("401", "421", "Authentication", "session")):

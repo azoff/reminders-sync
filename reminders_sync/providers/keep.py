@@ -1,8 +1,10 @@
 """A Google Keep checklist, through gkeepapi (Keep's Android sync API; unofficial).
 
 Signed in with a Google master token (KEEP_MASTER_TOKEN, from `keep-login`).
-Indented Keep items are sub-items. Every change is sent right away, so a
-stored link never points at an item Google hasn't seen.
+Indented Keep items are sub-items. Keep is read at most once per poll
+interval (an hour by default: Google disabled an account polled every
+minute); changes from the other lists are sent right away, so a stored link
+never points at an item Google hasn't seen. A refused token is never retried.
 
 A master token opens the whole Google account, so guard() lets this process
 send Google only Keep's two requests and counts every one it sees.
@@ -13,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import time
 import urllib.parse
@@ -107,14 +110,19 @@ def device_id(email: str) -> str:
 class Keep:
     name = "keep"
 
-    def __init__(self, email: str, master_token: str, list_name: str, keep=None):
+    def __init__(self, email: str, master_token: str, list_name: str, keep=None, poll_seconds: int = 3600):
         self.email, self.token, self.list_name = email, master_token, list_name
         self.keep = keep or gkeepapi.Keep()
         self.signed_in = keep is not None
+        self.refused = False
+        self.poll_seconds = poll_seconds
+        self.last_sync = -math.inf
         self.list: List | None = None
 
     # -- Keep --
     def _sync(self) -> None:
+        if self.refused:
+            raise KeepAuthError("Google refused the Keep token")
         try:
             if not self.signed_in:
                 self.keep.authenticate(self.email, self.token, device_id=device_id(self.email))
@@ -124,8 +132,9 @@ class Keep:
         except kx.ResyncRequiredException:
             self.keep.sync(resync=True)
         except kx.LoginException as e:
-            self.signed_in = False
+            self.signed_in, self.refused = False, True
             raise KeepAuthError(f"Google refused the Keep sign-in ({type(e).__name__})") from None
+        self.last_sync = time.monotonic()
 
     def _find_list(self) -> List:
         found = [n for n in self.keep.all() if isinstance(n, List) and not n.trashed and not n.deleted
@@ -140,7 +149,8 @@ class Keep:
 
     # -- Provider --
     def open_items(self) -> list[Item]:
-        self._sync()
+        if not self.signed_in or time.monotonic() - self.last_sync >= self.poll_seconds:
+            self._sync()
         self.list = self._find_list()
         return [Item(n.id, n.text, n.parent_item.id if n.parent_item is not None else None)
                 for n in self.list.unchecked]

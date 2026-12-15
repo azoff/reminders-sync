@@ -15,6 +15,8 @@ from the environment: no auth files.
 - Two edits to the same item in one minute: the first service in the list
   (Reminders) wins.
 - A list that joins later is matched by name, so nothing is duplicated.
+- If Alexa or Keep is down, the other lists keep syncing; whatever was
+  checked off or deleted meanwhile is closed there once it's back.
 
 ## How it signs in
 
@@ -58,6 +60,10 @@ account made for this and share the Keep list with that account:
    `docker compose run --rm -T reminders-sync keep-login >> .env` and type the
    account, then the cookie. It appends `KEEP_EMAIL` and `KEEP_MASTER_TOKEN`.
 
+Keep is read once an hour (`KEEP_POLL_SECONDS`): Google disabled an account
+that was polled every minute. Changes from the other lists still reach Keep
+right away. A token Google refuses is never retried: run `keep-login` again.
+
 With Keep on, the process refuses to send Google anything but Keep's sync and
 the token request for Keep's scopes, and counts every Google request it sees
 (`status` shows them under `keep_google_requests`). That guards this code,
@@ -67,7 +73,7 @@ not the token: keep `.env` readable only by you.
 
 ```yaml
 reminders-sync:
-  image: ghcr.io/azoff/reminders-sync:0.3.1
+  image: ghcr.io/azoff/reminders-sync:0.4.0
   restart: unless-stopped
   user: "1000:1000"
   environment:
@@ -102,6 +108,7 @@ reminders-sync:
 | `AMAZON_COOKIES_B64`, `AMAZON_LIST_ID` | | Alexa's list; unset = no Alexa |
 | `KEEP_EMAIL`, `KEEP_MASTER_TOKEN` | | the Keep account and its token; unset = no Keep |
 | `KEEP_LIST` | `Grocery List` | Keep list title |
+| `KEEP_POLL_SECONDS` | `3600` | time between Keep reads |
 | `STATE_DIR` | `/state` | sync database and the iCloud session |
 
 `docker compose exec reminders-sync python -m reminders_sync status` shows the

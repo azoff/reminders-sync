@@ -8,7 +8,9 @@ import requests
 from gkeepapi.node import List
 
 from reminders_sync.model import COMPLETED, DELETED, Item
-from reminders_sync.providers.keep import Audit, Keep, KeepGuardError, allowed, guard
+from gkeepapi import exception as kx
+
+from reminders_sync.providers.keep import Audit, Keep, KeepAuthError, KeepGuardError, allowed, guard
 
 
 class FakeKeep:
@@ -56,6 +58,30 @@ class KeepTest(unittest.TestCase):
         self.assertEqual(k.open_items(), [])
         self.assertEqual((k.state(rice.id), k.state(costco.id), k.state("gone")), (COMPLETED, DELETED, DELETED))
         self.assertGreaterEqual(fake.syncs, 4)  # every change is sent at once
+
+    def test_reads_keep_once_per_poll_interval(self):
+        fake = FakeKeep(grocery(items=["Milk"]))
+        k = Keep("a", "t", "Grocery List", keep=fake, poll_seconds=3600)
+        k.open_items()
+        k.open_items()
+        self.assertEqual(fake.syncs, 1)
+        k.complete(k.open_items()[0])  # a change is sent at once
+        self.assertEqual(fake.syncs, 2)
+        k.last_sync -= 3600
+        k.open_items()
+        self.assertEqual(fake.syncs, 3)
+
+    def test_a_refused_token_is_never_retried(self):
+        class Refusing(FakeKeep):
+            def sync(self, resync=False):
+                self.syncs += 1
+                raise kx.LoginException("BadAuthentication")
+        fake = Refusing(grocery())
+        k = Keep("a", "t", "Grocery List", keep=fake)
+        for _ in range(3):
+            with self.assertRaises(KeepAuthError):
+                k.open_items()
+        self.assertEqual(fake.syncs, 1)
 
     def test_a_missing_list_fails_the_pass(self):
         k = Keep("a", "t", "Grocery List", keep=FakeKeep(grocery("Other")))

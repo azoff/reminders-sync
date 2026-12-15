@@ -15,14 +15,18 @@ a missed or repeated pass changes nothing:
    - no copy in a provider yet: create one there (under its parent's copy)
 3. new items: anything still unlinked is added to the store and created in
    every other provider
+
+An optional provider that fails to list its items sits the pass out. An item
+closed while it was away is kept as "done" until its copy there is closed too,
+so the copy doesn't come back as a new item.
 """
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from .model import COMPLETED, OPEN, UNKNOWN, Item, Provider, norm
+from .model import COMPLETED, DELETED, OPEN, UNKNOWN, Item, Provider, norm
 
 log = logging.getLogger(__name__)
 
@@ -35,19 +39,43 @@ class Result:
     deleted: int = 0
     adopted: int = 0
     skipped: int = 0
+    failed: dict = field(default_factory=dict)  # optional provider name -> the exception
+
+    def counts(self) -> dict:
+        return {k: v for k, v in vars(self).items() if k != "failed" and v}
 
     def changed(self) -> bool:
-        return any(v for k, v in vars(self).items() if k != "skipped")
+        return any(v for k, v in self.counts().items() if k != "skipped")
 
 
 def _parents_first(items) -> list[Item]:
     return sorted(items, key=lambda i: i.parent is not None)
 
 
-def reconcile(providers: list[Provider], store) -> Result:
+def reconcile(providers: list[Provider], store, optional: frozenset[str] = frozenset()) -> Result:
     res = Result()
+    cur = {}
+    for p in providers:
+        try:
+            cur[p.name] = {i.id: i for i in p.open_items()}
+        except Exception as e:  # noqa: BLE001 - only optional providers may sit out
+            if p.name not in optional:
+                raise
+            res.failed[p.name] = e
+    providers = [p for p in providers if p.name in cur]
     by_name = {p.name: p for p in providers}
-    cur = {p.name: {i.id: i for i in p.open_items()} for p in providers}
+
+    # 0. close the copies of items closed while their provider was away
+    for uid, outcome in store.done_items():
+        for pn, ext in store.links(uid).items():
+            if pn not in cur:
+                continue
+            it = cur[pn].pop(ext, None)
+            if it is not None:
+                (by_name[pn].complete if outcome == COMPLETED else by_name[pn].delete)(it)
+            store.unlink(uid, pn)
+        if not store.links(uid):
+            store.drop(uid)
 
     def copy_in(p: Provider, uid: int, title: str, parent_uid: int | None) -> bool:
         parent = None
@@ -101,7 +129,14 @@ def reconcile(providers: list[Provider], store) -> Result:
                 res.completed += 1
             else:
                 res.deleted += 1
-            store.drop(uid)
+            away = [pn for pn in links if pn not in by_name]
+            if away:
+                for pn in links:
+                    if pn not in away:
+                        store.unlink(uid, pn)
+                store.set_done(uid, COMPLETED if done else DELETED)
+            else:
+                store.drop(uid)
             continue
         # (spacing and case differences don't count: same-name copies get adopted)
         new = next((present[p.name].title for p in providers

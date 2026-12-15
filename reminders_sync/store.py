@@ -18,11 +18,27 @@ class Store:
             " PRIMARY KEY (provider, ext_id), UNIQUE (uid, provider));"
             "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);"
         )
+        # done: checked off or deleted while a provider was away; its copy there closes when it's back
+        if "done" not in {r[1] for r in self.db.execute("PRAGMA table_info(item)")}:
+            self.db.execute("ALTER TABLE item ADD COLUMN done TEXT")
         self.db.commit()
 
     def items(self) -> list[tuple[int, str, int | None]]:
         """Parents before their children."""
-        return list(self.db.execute("SELECT uid, title, parent FROM item ORDER BY parent IS NOT NULL, uid"))
+        return list(self.db.execute(
+            "SELECT uid, title, parent FROM item WHERE done IS NULL ORDER BY parent IS NOT NULL, uid"))
+
+    def done_items(self) -> list[tuple[int, str]]:
+        return list(self.db.execute("SELECT uid, done FROM item WHERE done IS NOT NULL"))
+
+    def set_done(self, uid: int, outcome: str) -> None:
+        self.db.execute("UPDATE item SET parent = NULL WHERE parent = ?", (uid,))
+        self.db.execute("UPDATE item SET done = ? WHERE uid = ?", (outcome, uid))
+        self.db.commit()
+
+    def unlink(self, uid: int, provider: str) -> None:
+        self.db.execute("DELETE FROM link WHERE uid = ? AND provider = ?", (uid, provider))
+        self.db.commit()
 
     def new(self, title: str, parent: int | None) -> int:
         cur = self.db.execute("INSERT INTO item (title, parent, created) VALUES (?, ?, ?)", (title, parent, int(time.time())))

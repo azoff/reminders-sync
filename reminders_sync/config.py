@@ -48,6 +48,7 @@ class Config:
     keep_email: str  # the Google account the Keep list is shared with
     keep_master_token: str
     keep_list: str
+    keep_poll_seconds: int
     poll_seconds: int
 
     @classmethod
@@ -69,5 +70,6 @@ class Config:
             keep_email=os.environ.get("KEEP_EMAIL", "").strip(),
             keep_master_token=os.environ.get("KEEP_MASTER_TOKEN", "").strip(),
             keep_list=os.environ.get("KEEP_LIST", "Grocery List"),
+            keep_poll_seconds=_int("KEEP_POLL_SECONDS", 3600),
             poll_seconds=_int("POLL_SECONDS", 60),
         )

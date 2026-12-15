@@ -96,6 +96,28 @@ class SyncTest(unittest.TestCase):
         self.assertEqual((b.titles(), res.deleted), ([], 2))
         self.assertEqual(set(b.where.values()), {"deleted"})
 
+    def test_a_failing_optional_provider_sits_out(self):
+        a, b, c = Fake("a", "Milk"), Fake("b"), Fake("c")
+        self.sync(a, b, c)
+        c.open_items = lambda: (_ for _ in ()).throw(RuntimeError("down"))
+        a.create("Eggs", None)
+        res = reconcile([a, b, c], self.store, optional=frozenset({"c"}))
+        self.assertEqual((b.titles(), list(res.failed)), (["Eggs", "Milk"], ["c"]))
+        with self.assertRaises(RuntimeError):
+            reconcile([c, a], self.store)  # a required provider still fails the pass
+
+    def test_closed_while_a_provider_was_away_closes_there_on_return(self):
+        a, b, c = Fake("a", "Milk", "Eggs"), Fake("b"), Fake("c")
+        self.sync(a, b, c)
+        a.complete(a.find("Milk"))
+        a.delete(a.find("Eggs"))
+        self.sync(a, b)  # c is away
+        self.assertEqual((b.titles(), c.titles()), ([], ["Eggs", "Milk"]))
+        res = self.sync(a, b, c)
+        self.assertEqual((a.titles(), b.titles(), c.titles(), res.created), ([], [], [], 0))
+        self.assertEqual(sorted(c.where.values()), ["completed", "deleted"])
+        self.assertEqual((self.store.items(), self.store.done_items()), ([], []))
+
     def test_failed_lookup_waits(self):
         a, b = Fake("a", "Milk"), Fake("b")
         self.sync(a, b)
