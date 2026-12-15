@@ -41,6 +41,7 @@ class GoogleTasks:
         self.token: str | None = None
         self.token_expires = 0.0
         self.list_id: str | None = None
+        self._positions: dict[str, str] = {}
 
     # -- HTTP --
     def _access_token(self) -> str:
@@ -87,6 +88,7 @@ class GoogleTasks:
     # -- Provider --
     def open_items(self) -> list[Item]:
         out, page = [], None
+        self._positions = {}
         while True:
             q = {"showCompleted": "false", "showHidden": "false", "maxResults": 100}
             if page:
@@ -99,9 +101,26 @@ class GoogleTasks:
             for t in res.get("items", []):
                 if t.get("status") == "needsAction" and not t.get("deleted"):
                     out.append(Item(t["id"], t.get("title", ""), t.get("parent")))
+                    if not t.get("parent"):
+                        self._positions[t["id"]] = t.get("position", "")
             page = res.get("nextPageToken")
             if not page:
                 return out
+
+    # -- order: Google's position strings; moves go after a given task --
+    def order(self) -> list[str]:
+        return sorted(self._positions, key=self._positions.get)
+
+    def reorder(self, ids: list[str]) -> None:
+        cur = [i for i in self.order() if i in set(ids)]
+        prev = None
+        for tid in ids:
+            at = 0 if prev is None else cur.index(prev) + 1
+            if cur.index(tid) != at:
+                self._request("POST", f"/lists/{self._list()}/tasks/{tid}/move", None, {"previous": prev} if prev else None)
+                cur.remove(tid)
+                cur.insert(0 if prev is None else cur.index(prev) + 1, tid)
+            prev = tid
 
     def state(self, item_id: str) -> str:
         try:

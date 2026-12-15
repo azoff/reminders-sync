@@ -32,6 +32,7 @@ from .providers.gtasks import exchange_code as tasks_exchange_code, new_verifier
 from .providers.keep import Audit, Keep, KeepAuthError, exchange, guard
 from .providers.ticktick import TickTick, TickTickAuthError, authorize_url, exchange_code
 from .store import Store
+from .order import sync_order
 from .sync import reconcile
 
 log = logging.getLogger("reminders-sync")
@@ -102,6 +103,8 @@ def run(cfg: Config, forever: bool = True) -> int:
             res = reconcile([rem, tt, *here], store, optional=frozenset(p.name for p in others))
             for name, e in res.failed.items():
                 failed(name, e)
+            if sync_order([rem, tt, *(p for p in here if p.name not in res.failed)], store):
+                log.info("synced the order")
             for name in ["pass", rem.name, tt.name, *(p.name for p in here if p.name not in res.failed)]:
                 fails.pop(name, None)
                 alerts.up(name)

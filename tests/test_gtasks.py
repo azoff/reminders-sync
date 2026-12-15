@@ -22,6 +22,16 @@ class FakeTasks(GoogleTasks):
         self.calls.append((method, parts[2]))
         if method == "GET" and len(parts) == 4:
             return {"items": list(self.tasks.values())}
+        if method == "POST" and path.endswith("/move"):
+            t = self.tasks.pop(parts[4])
+            order = list(self.tasks.values())
+            at = 0 if not query else next(n for n, x in enumerate(order) if x["id"] == query["previous"]) + 1
+            order.insert(at, t)
+            self.tasks = {x["id"]: x for x in order}
+            for n, x in enumerate(order):
+                x["position"] = f"{n:020d}"
+            self.moves = getattr(self, "moves", 0) + 1
+            return t
         if method == "POST":
             self.n += 1
             t = {"id": f"t{self.n}", "title": body["title"], "status": "needsAction", **({"parent": query["parent"]} if query else {})}
@@ -72,6 +82,20 @@ class GoogleTasksTest(unittest.TestCase):
         self.assertIn("scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Ftasks&", url)
         self.assertIn("code_challenge_method=S256", url)
         self.assertIn("access_type=offline", url)
+
+class GoogleTasksOrderTest(unittest.TestCase):
+    def test_reorder_moves_only_whats_out_of_place(self):
+        g = FakeTasks()
+        a, b, c = (g.create(t, None) for t in ("Milk", "Eggs", "Goodwill"))
+        g.create("Helmet", c)
+        for n, t in enumerate(g.tasks.values()):
+            t["position"] = f"{n:020d}"
+        g.open_items()
+        self.assertEqual(g.order(), [a.id, b.id, c.id])
+        g.reorder([c.id, a.id, b.id])
+        self.assertEqual(g.moves, 1)
+        g.open_items()
+        self.assertEqual(g.order(), [c.id, a.id, b.id])
 
 
 if __name__ == "__main__":

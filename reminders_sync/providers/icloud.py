@@ -68,6 +68,11 @@ def seed_trust_token(session_dir: str, apple_id: str, token_file: str) -> bool:
     return True
 
 
+def _bare(item_id: str) -> str:
+    """The list record keeps reminder ids without their "Reminder/" prefix."""
+    return item_id.split("/", 1)[-1]
+
+
 class Reminders:
     name = "icloud"
 
@@ -82,6 +87,9 @@ class Reminders:
         self.api = None
         self.list = None
         self._raw: dict = {}  # Item id -> pyicloud Reminder, from the last read
+        self._tops: list[str] = []
+        self._order: list[str] = []
+        self._order_tag: str | None = None
 
     def _service(self):
         from pyicloud import PyiCloudService  # heavy import, kept out of tests
@@ -132,7 +140,51 @@ class Reminders:
         res = self.r.list_reminders(self.list, include_completed=False, download_assets=False)
         live = [x for x in res.reminders if not x.completed and not x.deleted and x.list_id == self.list.id]
         self._raw = {x.id: x for x in live}
-        return [Item(x.id, x.title, x.parent_reminder_id if x.parent_reminder_id in self._raw else None) for x in live]
+        items = [Item(x.id, x.title, x.parent_reminder_id if x.parent_reminder_id in self._raw else None) for x in live]
+        self._tops = [i.id for i in items if i.parent is None]
+        return items
+
+    # -- order: the list record's ReminderIDs (manual lists only) --
+    def _list_record(self):
+        svc = self.r
+        w = svc._writes
+        raw = w._get_raw()
+        rec = raw.lookup(record_names=[self.list.id], zone_id=w._zone_id).records[0]
+        return svc, w, raw, rec
+
+    def order(self) -> list[str]:
+        svc, _, _, rec = self._list_record()
+        if rec.fields.get_value("SortingStyle") != "manual":
+            return []
+        if rec.recordChangeTag != self._order_tag:
+            self._order = svc._mapper.reminder_ids_for_list_record(rec)
+            self._order_tag = rec.recordChangeTag
+        pos = {x: n for n, x in enumerate(self._order)}
+        return sorted(self._tops, key=lambda i: pos.get(_bare(i), len(pos)))
+
+    def reorder(self, ids: list[str]) -> None:
+        svc, w, raw, rec = self._list_record()
+        order = svc._mapper.reminder_ids_for_list_record(rec)
+        want = [_bare(i) for i in ids]
+        moving = set(want)
+        slots = [n for n, x in enumerate(order) if x in moving]  # their places in the full list, in turn
+        rest = [x for x in want if x not in set(order)]
+        new = list(order)
+        for n, x in zip(slots, [x for x in want if x in set(order)]):
+            new[n] = x
+        new += rest
+        # pyicloud's own order writer appends one id to what its mapper reads: hand it ours
+        mapper = w._mapper
+        mapper.reminder_ids_for_list_record = lambda _rec: new[:-1]
+        try:
+            op = w._build_list_order_update(rec, new[-1])
+        finally:
+            del mapper.reminder_ids_for_list_record
+        res = raw.modify(operations=[op], zone_id=w._zone_id, atomic=True)
+        errors = [r for r in res.records if getattr(r, "serverErrorCode", None)]
+        if errors:
+            raise RuntimeError(f"Reminders refused the new order: {errors[0].serverErrorCode}")
+        self._order_tag = None
 
     def state(self, reminder_id: str) -> str:
         try:

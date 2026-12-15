@@ -93,6 +93,22 @@ class TickTick:
                     for c in t.get("items") or [] if c.get("status", 0) == 0]
         return out
 
+    # -- order: each task's sortOrder, lowest first --
+    def order(self) -> list[str]:
+        return [t["id"] for t in sorted(self._tasks.values(), key=lambda t: t.get("sortOrder", 0))]
+
+    def reorder(self, ids: list[str]) -> None:
+        slots = sorted(self._tasks[i].get("sortOrder", 0) for i in ids)
+        if len(set(slots)) < len(slots):  # ties: spread them out
+            slots = [slots[0] + n * (1 << 30) for n in range(len(ids))]
+        for tid, slot in zip(ids, slots):
+            t = self._tasks[tid]
+            if t.get("sortOrder") == slot:
+                continue
+            body = {"id": tid, "projectId": self.project(), "sortOrder": slot}
+            body.update({k: t[k] for k in ("kind", "items") if t.get(k) is not None})
+            self._tasks[tid] = self._call("POST", f"/task/{tid}", body) or {**t, "sortOrder": slot}
+
     def _task(self, task_id: str) -> dict | None:
         try:
             return self._call("GET", f"/project/{self.project()}/task/{task_id}")

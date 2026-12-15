@@ -51,6 +51,27 @@ class TickTickTest(unittest.TestCase):
         self.assertEqual(tt.state("T1/new1"), DELETED)
         self.assertEqual(tt.state("T1"), OPEN)
 
+class TickTickOrderTest(unittest.TestCase):
+    def test_reorder_reuses_the_tasks_sort_slots_and_keeps_checklists(self):
+        tt = FakeAPI()
+        tt.server["T1"]["sortOrder"] = 10
+        tt.server["T2"] = {"id": "T2", "projectId": "P", "title": "Milk", "status": 0, "sortOrder": 20}
+        tt.server["T3"] = {"id": "T3", "projectId": "P", "title": "Eggs", "status": 0, "sortOrder": 30}
+        tt.open_items()
+        self.assertEqual(tt.order(), ["T1", "T2", "T3"])
+        tt.reorder(["T2", "T3", "T1"])
+        self.assertEqual([t["sortOrder"] for t in (tt.server["T2"], tt.server["T3"], tt.server["T1"])], [10, 20, 30])
+        self.assertEqual([c["title"] for c in tt.server["T1"]["items"]], ["Rice"])
+        tt.open_items()
+        self.assertEqual(tt.order(), ["T2", "T3", "T1"])
+
+    def test_tied_sort_orders_are_spread_out(self):
+        tt = FakeAPI()
+        tt.server["T2"] = {"id": "T2", "projectId": "P", "title": "Milk", "status": 0}
+        tt.open_items()
+        tt.reorder(["T2", "T1"])
+        self.assertLess(tt.server["T2"]["sortOrder"], tt.server["T1"]["sortOrder"])
+
 
 if __name__ == "__main__":
     unittest.main()
